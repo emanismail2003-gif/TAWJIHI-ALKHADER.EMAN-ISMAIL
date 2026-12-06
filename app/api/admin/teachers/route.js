@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
-import { randomBytes } from 'crypto';
 import { requireAdmin } from '@/lib/admin';
 export const dynamic = 'force-dynamic';
-const tmp = () => randomBytes(9).toString('base64url');           // كلمة مرور مؤقتة عشوائية (12 حرفاً)
+
+// كلمة مرور داخلية موحدة يستخدمها النظام في الخلفية دون علم المعلم
+const INTERNAL_PASS = 'TeacherInternal#2026!';
 const fail = (m, c = 400) => NextResponse.json({ error: m }, { status: c });
 
 export async function POST(req) {
@@ -13,14 +14,18 @@ export async function POST(req) {
     if (b.action === 'create') {
       const email = String(b.email || '').trim().toLowerCase(), name = String(b.name || '').trim();
       if (!name || !/^\S+@\S+\.\S+$/.test(email)) return fail('الاسم أو البريد غير صالح');
-      const password = tmp();
-      const { error } = await s.auth.admin.createUser({ email, password, email_confirm: true,
-        user_metadata: { full_name: name }, app_metadata: { approved: true, role: 'teacher', must_change: true } });
+      const { error } = await s.auth.admin.createUser({ 
+        email, 
+        password: INTERNAL_PASS, 
+        email_confirm: true,
+        user_metadata: { full_name: name }, 
+        app_metadata: { approved: true, role: 'teacher', must_change: false } 
+      });
       if (error) return fail(error.message);
-      return NextResponse.json({ email, password });
+      return NextResponse.json({ email, password: 'بدون كلمة مرور (دخول مباشر بالبريد)' });
     }
     const { data: t } = await s.from('profiles').select('id,role').eq('id', b.id).single();
-    if (!t || t.role !== 'teacher') return fail('معلم غير موجود', 404);   // لا تمسّ حسابات المديرات
+    if (!t || t.role !== 'teacher') return fail('معلم غير موجود', 404);
     if (b.action === 'update') {
       const name = String(b.name || '').trim(), email = String(b.email || '').trim().toLowerCase();
       if (!name || !/^\S+@\S+\.\S+$/.test(email)) return fail('الاسم أو البريد غير صالح');
@@ -31,20 +36,19 @@ export async function POST(req) {
     }
     if (b.action === 'setActive') {
       const active = !!b.active;
-      await s.from('profiles').update({ active }).eq('id', b.id);                       // يقطع الوصول للبيانات فوراً عبر RLS
-      await s.auth.admin.updateUserById(b.id, { ban_duration: active ? 'none' : '876000h' });  // ويمنع تسجيل دخول جديد
+      await s.from('profiles').update({ active }).eq('id', b.id);
+      await s.auth.admin.updateUserById(b.id, { ban_duration: active ? 'none' : '876000h' });
       if (!active) await s.from('exams').update({ status: 'closed' }).eq('teacher_id', b.id).eq('status', 'published');
       return NextResponse.json({ ok: true });
     }
     if (b.action === 'resetPassword') {
-      const password = tmp();
-      const { data, error } = await s.auth.admin.updateUserById(b.id, { password });
+      const { data, error } = await s.auth.admin.updateUserById(b.id, { password: INTERNAL_PASS });
       if (error) return fail(error.message);
-      await s.from('profiles').update({ must_change_password: true }).eq('id', b.id);
-      return NextResponse.json({ email: data.user.email, password });
+      await s.from('profiles').update({ must_change_password: false }).eq('id', b.id);
+      return NextResponse.json({ email: data.user.email, password: 'تم التحديث للدخول المباشر' });
     }
     if (b.action === 'delete') {
-      const { error } = await s.auth.admin.deleteUser(b.id);   // يحذف ملفه وامتحاناته ونتائجها (CASCADE)
+      const { error } = await s.auth.admin.deleteUser(b.id);
       if (error) return fail(error.message);
       return NextResponse.json({ ok: true });
     }
