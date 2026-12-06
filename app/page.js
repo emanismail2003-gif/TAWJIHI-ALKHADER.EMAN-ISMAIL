@@ -8,11 +8,19 @@ import { destination } from '@/lib/guard';
 const ADMIN_EMAIL = 'emanismail2003@gmail.com';
 const INTERNAL_PASS = 'TeacherInternal#2026!';
 
+const BRANCHES = [
+  { id: 'all', label: 'الكل' },
+  { id: 'علمي', label: '🔬 العلمي' },
+  { id: 'أدبي', label: '📚 الأدبي' },
+  { id: 'تجاري', label: '💼 التجاري' },
+];
+
 export default function Home() {
   const r = useRouter();
   const [role, setRole] = useState(null); // null = شاشة الاختيار | 'student' = قائمة الامتحانات | 'teacher' = دخول المعلمين
   const [exams, setExams] = useState([]);
   const [loadingExams, setLoadingExams] = useState(false);
+  const [selectedBranch, setSelectedBranch] = useState('all');
 
   // بيانات دخول المعلم/المديرة
   const [f, setF] = useState({ email: '', password: '' });
@@ -40,6 +48,7 @@ export default function Home() {
 
   async function openStudentPortal() {
     setRole('student');
+    setSelectedBranch('all');
     setLoadingExams(true);
     const { data, error } = await supabase.rpc('list_published_exams');
     if (!error && Array.isArray(data)) setExams(data);
@@ -64,6 +73,24 @@ export default function Home() {
     go();
   }
 
+  // تصفية ذكية تدعم الفروع المنفردة والمشتركة بين فرعين أو جميع الفروع
+  const filteredExams = exams.filter((ex) => {
+    if (selectedBranch === 'all') return true;
+    const text = `${ex.grade || ''} ${ex.title || ''}`.trim();
+
+    // 1. إذا كان الامتحان مشتركاً لجميع الفروع أو لم يُحدد له فرع معين
+    if (!ex.grade?.trim() || text.includes('مشترك') || text.includes('جميع') || text.includes('عام')) {
+      return true;
+    }
+
+    // 2. توحيد الهمزات لكلمة (أدبي / ادبي) لضمان الدقة
+    const normalizedText = text.replace(/أدبي/g, 'ادبي');
+    const normalizedBranch = selectedBranch.replace(/أدبي/g, 'ادبي');
+
+    // يظهر الامتحان إذا ذُكر اسم الفرع ضمن النص (مثل: "علمي وادبي" سيظهر في العلمي وفي الأدبي)
+    return normalizedText.includes(normalizedBranch);
+  });
+
   // 1. شاشة الاختيار الرئيسية (طالب أم معلم)
   if (!role) {
     return (
@@ -74,7 +101,7 @@ export default function Home() {
           <div className="card" style={{ cursor: 'pointer', padding: 24 }} onClick={openStudentPortal}>
             <h2 style={{ margin: '0 0 8px' }}>🎓 دخول طالب</h2>
             <p style={{ margin: 0, color: 'var(--mute)', fontSize: 14 }}>
-              تصفّح جميع الامتحانات المتاحة على المنصة وابدأ الحل مباشرة
+              تصفّح الامتحانات حسب الفرع (علمي، أدبي، تجاري، والمشتركة) وابدأ الحل مباشرة
             </p>
           </div>
 
@@ -89,32 +116,61 @@ export default function Home() {
     );
   }
 
-  // 2. واجهة الطالب (عرض كل الامتحانات المنشورة)
+  // 2. واجهة الطالب (مقسمة إلى علمي وأدبي وتجاري + المشترك)
   if (role === 'student') {
     return (
-      <div className="wrap" style={{ maxWidth: 720 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+      <div className="wrap" style={{ maxWidth: 760 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <h1 style={{ margin: 0 }}>الامتحانات المتاحة</h1>
           <button type="button" onClick={() => setRole(null)} style={{ background: '#64748b' }}>
             العودة للرئيسية
           </button>
         </div>
 
+        {/* أزرار اختيار الفرع */}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
+          {BRANCHES.map((b) => {
+            const active = selectedBranch === b.id;
+            return (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setSelectedBranch(b.id)}
+                style={{
+                  background: active ? '#2563eb' : '#e2e8f0',
+                  color: active ? '#ffffff' : '#1e293b',
+                  fontWeight: active ? 'bold' : 'normal',
+                  padding: '8px 16px',
+                  borderRadius: 8,
+                  border: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                {b.label}
+              </button>
+            );
+          })}
+        </div>
+
         {loadingExams ? (
           <div className="card"><p>جاري تحميل الامتحانات المتاحة...</p></div>
-        ) : exams.length === 0 ? (
+        ) : filteredExams.length === 0 ? (
           <div className="card">
-            <p style={{ margin: 0 }}>لا توجد امتحانات منشورة حالياً. يرجى المحاولة لاحقاً.</p>
+            <p style={{ margin: 0 }}>
+              {selectedBranch === 'all'
+                ? 'لا توجد امتحانات منشورة حالياً. يرجى المحاولة لاحقاً.'
+                : `لا توجد امتحانات منشورة للفرع (${selectedBranch}) حالياً.`}
+            </p>
           </div>
         ) : (
           <div style={{ display: 'grid', gap: 14 }}>
-            {exams.map((ex) => (
+            {filteredExams.map((ex) => (
               <div key={ex.slug} className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
                 <div>
                   <h3 style={{ margin: '0 0 6px' }}>{ex.title}</h3>
                   <p style={{ margin: 0, fontSize: 14, color: 'var(--mute)' }}>
+                    {ex.grade ? `الفرع: ${ex.grade} • ` : 'مشترك لجميع الفروع • '}
                     {ex.subject ? `المادة: ${ex.subject} • ` : ''}
-                    {ex.grade ? `الصف: ${ex.grade} • ` : ''}
                     عدد الأسئلة: {ex.questions_count} • المعلم: {ex.teacher}
                   </p>
                 </div>
