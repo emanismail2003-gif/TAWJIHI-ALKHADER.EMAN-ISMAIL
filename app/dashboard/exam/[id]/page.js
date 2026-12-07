@@ -207,3 +207,13 @@ export default function ExamEditor() {
             <option value="answers_explanations">الإجابات الصحيحة والخاطئة مع التفسير</option>
           </select>
           <label><input type="checkbox" style={{ width: 'auto' }} checked={ex.ask_class} onChange={e => set('ask_class', e.target.checked)} /> طلب الصف/الشعبة من الطالبة</label><br />
+<label><input type="checkbox" style={{ width: 'auto' }} checked={ex.allow_retake} onChange={e => set('allow_retake', e.target.checked)} /> السماح بإعادة التقديم</label><br /><br />
+          <button>حفظ الإعدادات</button>
+          <p style={{ color: 'var(--mute)' }}>عدد الأسئلة: {qs.length} • الدرجة الكلية: {total}</p>
+        </form>
+        {qs.map((q, i) => <QEditor key={q.id + '-' + q.position} q={q} n={i + 1} onSave={v => saveQ(q, v)} onDelete={() => delQ(q)} onMove={d => move(i, d)} />)}
+        <QEditor q={blank} isNew onSave={addQ} />
+      </>)}
+    </div>
+  );
+}
