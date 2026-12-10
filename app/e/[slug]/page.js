@@ -1,87 +1,136 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 
-const ERR = { exam_unavailable: 'هذا الامتحان غير متاح حالياً.', already_submitted: 'لقد قدّمتِ هذا الامتحان مسبقاً.', name_required: 'اكتبي الاسم الكامل.' };
-const fmt = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+const blank = { text: '', image_url: '', options: ['', '', '', ''], correct_index: 0, points: 1, explanation: '' };
 
-export default function StudentExam() {
-  const { slug } = useParams();
-  const key = `attempt:${slug}`;
-  const tok = useRef(null), deadline = useRef(0), busy = useRef(false);
-  const [phase, setPhase] = useState('loading');
-  const [info, setInfo] = useState(null), [err, setErr] = useState('');
-  const [form, setForm] = useState({ name: '', cls: '' });
-  const [q, setQ] = useState(null), [pos, setPos] = useState(1), [left, setLeft] = useState(0);
-  const [prog, setProg] = useState([]), [result, setResult] = useState(null), [notice, setNotice] = useState(''), [rev, setRev] = useState(null), [ri, setRi] = useState(0);
-  const n = info?.count || 0;
-  const rpc = (fn, a) => supabase.rpc(fn, a);
+// دالة مساعدة لفصل النص عن رابط الصورة إذا وُجدا معاً في الخيار
+function parseOption(opt) {
+  const s = String(opt || '');
+  if (s.startsWith('http://') || s.startsWith('https://')) {
+    const parts = s.split('||');
+    return { img: parts[0], label: parts[1] || '' };
+  }
+  return { img: '', label: s };
+}
 
-  async function refresh() { const { data } = await rpc('get_progress', { p_token: tok.current }); setProg(data || []); return data || []; }
-  async function finish() {
-    const { data, error } = await rpc('finish_attempt', { p_token: tok.current });
-    if (error) return setErr(error.message);
-    setResult(data);
-    const { data: rv } = await rpc('get_review', { p_token: tok.current }); setRev(rv); setPhase('result');
-  }
-  async function open(p) {
-    const { data, error } = await rpc('get_question', { p_token: tok.current, p_pos: p });
-    if (error) return setErr(error.message);
-    if (data.submitted || data.time_up) return finish();
-    deadline.current = performance.now() + data.remaining * 1000;   // مقياس رتيب: لا يتأثر بتغيير ساعة الجهاز
-    busy.current = false; setQ(data); setPos(p); setLeft(data.remaining); setPhase('exam'); refresh();
-  }
-  async function begin(t) {
-    tok.current = t; localStorage.setItem(key, t);
-    const pr = await refresh(); const first = pr.find(x => !x.opened);
-    if (first) open(first.position); else { setPhase('review'); }
+function QEditor({ q, n, onSave, onDelete, onMove, isNew }) {
+  const [v, setV] = useState({ ...q, image_url: q.image_url || '' });
+  const [uploadingQ, setUploadingQ] = useState(false);
+  const [uploadingOpt, setUploadingOpt] = useState(null);
+
+  const setOpt = (i, t) => setV({ ...v, options: v.options.map((o, j) => (j === i ? t : o)) });
+  const valid = v.text.trim() && v.options.every(o => String(o || '').trim()) && !uploadingQ && uploadingOpt === null;
+
+  async function uploadToStorage(file) {
+    const ext = file.name.split('.').pop();
+    const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${ext}`;
+    const { error } = await supabase.storage.from('exam-images').upload(fileName, file);
+    if (error) throw error;
+    const { data } = supabase.storage.from('exam-images').getPublicUrl(fileName);
+    return data.publicUrl;
   }
 
-  useEffect(() => {
-    (async () => {
-      const { data } = await rpc('public_exam', { p_slug: slug });
-      if (!data || data.status !== 'published') { setErr(ERR.exam_unavailable); return setPhase('error'); }
-      setInfo(data);
-      const t = localStorage.getItem(key);
-      if (t) { tok.current = t; const { data: p, error } = await rpc('get_progress', { p_token: t });
-        if (!error && p?.length) return begin(t); localStorage.removeItem(key); }
-      setPhase('intro');
-    })();
-  }, [slug]);
-
-  // المؤقت
-  useEffect(() => {
-    if (phase !== 'exam' || !q) return;
-    const id = setInterval(() => {
-      const l = Math.max(0, Math.ceil((deadline.current - performance.now()) / 1000));
-      setLeft(l);
-      if (l === 0 && !q.locked && !busy.current) {
-        busy.current = true; setQ(x => ({ ...x, locked: true }));
-        setNotice('انتهى وقت السؤال، تم الانتقال تلقائياً.'); setTimeout(() => setNotice(''), 2500);
-        pos < n ? open(pos + 1) : setPhase('review');
-      }
-    }, 250);
-    return () => clearInterval(id);
-  }, [phase, q, pos, n]);
-
-  async function start(e) {
-    e.preventDefault(); setErr('');
-    const { data, error } = await rpc('start_attempt', { p_slug: slug, p_name: form.name, p_class: info.ask_class ? form.cls : null });
-    if (error) return setErr(ERR[error.message.replace(/^.*?(exam_unavailable|already_submitted|name_required).*$/, '$1')] || error.message);
-    begin(data);
-  }
-  async function choose(i) {
-    if (q.locked) return;
-    setQ({ ...q, chosen: i });
-    await rpc('save_answer', { p_token: tok.current, p_question_id: q.id, p_chosen: i }); refresh();
-  }
-  async function flag() {
-    setQ({ ...q, flagged: !q.flagged });
-    await rpc('save_answer', { p_token: tok.current, p_question_id: q.id, p_chosen: null, p_flagged: !q.flagged }); refresh();
+  async function handleQuestionImg(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingQ(true);
+    try {
+      const url = await uploadToStorage(file);
+      setV({ ...v, image_url: url });
+    } catch (err) {
+      alert('تعذّر رفع الصورة: ' + err.message);
+    }
+    setUploadingQ(false);
+    e.target.value = '';
   }
 
-  if (phase === 'loading') return <div className="wrap">جارٍ التحميل…</div>;
+  async function handleOptionImg(i, e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingOpt(i);
+    try {
+      const url = await uploadToStorage(file);
+      const current = parseOption(v.options[i]);
+      const combined = current.label.trim() ? `${url}||${current.label.trim()}` : url;
+      setOpt(i, combined);
+    } catch (err) {
+      alert('تعذّر رفع صورة الخيار: ' + err.message);
+    }
+    setUploadingOpt(null);
+    e.target.value = '';
+  }
+
+  return (
+    <div className="card">
+      <div className="row between">
+        <b>{isNew ? 'سؤال جديد' : `السؤال ${n}`}</b>
+        {!isNew && (
+          <div className="row">
+            <button type="button" className="alt" onClick={() => onMove(-1)}>↑</button>
+            <button type="button" className="alt" onClick={() => onMove(1)}>↓</button>
+            <button type="button" className="bad" onClick={onDelete}>حذف</button>
+          </div>
+        )}
+      </div>
+
+      <label>نص السؤال</label>
+      <textarea rows={2} value={v.text} onChange={e => setV({ ...v, text: e.target.value })} />
+
+      <label>صورة توضيحية أو فقرة قراءة للسؤال (اختياري)</label>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+        <label style={{ display: 'inline-block', padding: '8px 14px', background: '#2563eb', color: '#fff', borderRadius: 8, cursor: uploadingQ ? 'wait' : 'pointer', fontSize: 14, margin: 0 }}>
+          {uploadingQ ? 'جاري رفع الصورة...' : '📷 اختيار صورة للسؤال'}
+          <input type="file" accept="image/*" disabled={uploadingQ} onChange={handleQuestionImg} style={{ display: 'none' }} />
+        </label>
+        {v.image_url && (
+          <button type="button" className="bad" onClick={() => setV({ ...v, image_url: '' })} style={{ padding: '6px 12px', fontSize: 13 }}>
+            إزالة الصورة
+          </button>
+        )}
+      </div>
+
+      {v.image_url && (
+        <div style={{ marginBottom: 12, padding: 8, border: '1px solid #cbd5e1', borderRadius: 8, background: '#f8fafc' }}>
+          <img src={v.image_url} alt="معاينة" style={{ maxWidth: '100%', maxHeight: 240, borderRadius: 6, display: 'block' }} />
+        </div>
+      )}
+
+      <label>الخيارات الأربعة (يمكن كتابة نص أو إرفاق صورة لكل خيار)</label>
+      {v.options.map((o, i) => {
+        const parsed = parseOption(o);
+        return (
+          <div key={i} style={{ border: '1px solid #e2e8f0', borderRadius: 10, padding: 10, marginBottom: 10, background: v.correct_index === i ? '#f0fdf4' : '#fff' }}>
+            <div className="opt" style={{ marginBottom: parsed.img ? 8 : 0 }}>
+              <input type="radio" name={`c${q.id || 'new'}`} checked={v.correct_index === i} onChange={() => setV({ ...v, correct_index: i })} />
+              <input
+                type="text"
+                placeholder={parsed.img ? `وصف اختياري للصورة (الخيار ${i + 1})` : `الخيار ${i + 1}`}
+                value={parsed.label}
+                onChange={e => {
+                  const newLabel = e.target.value;
+                  setOpt(i, parsed.img ? (newLabel.trim() ? `${parsed.img}||${newLabel}` : parsed.img) : newLabel);
+                }}
+              />
+              <label style={{ display: 'inline-block', padding: '7px 12px', background: '#0ea5e9', color: '#fff', borderRadius: 8, cursor: uploadingOpt === i ? 'wait' : 'pointer', fontSize: 13, margin: 0, whiteSpace: 'nowrap' }}>
+                {uploadingOpt === i ? 'جاري الرفع...' : '📷 صورة'}
+                <input type="file" accept="image/*" disabled={uploadingOpt !== null} onChange={e => handleOptionImg(i, e)} style={{ display: 'none' }} />
+              </label>
+            </div>
+            {parsed.img && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6, paddingRight: 26 }}>
+                <img src={parsed.img} alt={`خيار ${i + 1}`} style={{ maxHeight: 110, maxWidth: '75%', borderRadius: 6, border: '1px solid #cbd5e1' }} />
+                <button type="button" className="bad" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setOpt(i, parsed.label || '')}>
+                  حذف الصورة
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+if (phase === 'loading') return <div className="wrap">جارٍ التحميل…</div>;
   if (phase === 'error') return <div className="wrap"><div className="card err">{err}</div></div>;
 
   if (phase === 'intro') return (
@@ -100,8 +149,9 @@ export default function StudentExam() {
       <div className="big">{result.score} / {result.total}</div><h2>{result.percent}%</h2>
       <p>✓ صحيحة: {result.correct} &nbsp; ✗ خاطئة: {result.wrong} &nbsp; ○ بلا إجابة: {result.unanswered}</p>
       <p style={{ color: 'var(--mute)' }}>تم تسليم الامتحان، ولا يمكن تعديل الإجابات.</p>
-      {rev && rev.mode !== 'score_only' && <button style={{ padding: 14 }} onClick={() => { setRi(0); setPhase('feedback'); }}>مراجعة إجاباتي</button>}
+      {rev && rev.mode !== 'score_only' && <button style={{ padding: 14, marginBottom: 10 }} onClick={() => { setRi(0); setPhase('feedback'); }}>مراجعة إجاباتي</button>}
       {info?.allow_retake && <p><button className="alt" onClick={() => { localStorage.removeItem(key); setForm({ name: '', cls: '' }); setPhase('intro'); }}>تقديم محاولة جديدة</button></p>}
+      <p><Link href="/"><button type="button" className="alt">العودة لقائمة الامتحانات</button></Link></p>
     </div></div>);
 
   if (phase === 'feedback') {
@@ -122,7 +172,7 @@ export default function StudentExam() {
           {it.options.map((o, i) => {
             const right = i === it.correct, mine = i === it.chosen;
             return (<div key={i} className={`choice ${right ? 'rv-ok' : mine ? 'rv-bad' : ''}`} style={{ cursor: 'default' }}>
-              <span>{o}</span>
+              {renderOptionContent(o)}
               {right && <span className="tag" style={{ color: 'var(--ok)' }}>✓ الإجابة الصحيحة{mine ? ' (اختيارك)' : ''}</span>}
               {mine && !right && <span className="tag" style={{ color: 'var(--bad)' }}>✗ اختيارك</span>}
             </div>);
@@ -139,38 +189,40 @@ export default function StudentExam() {
   const Nav = () => (
     <div className="card noprint"><div className="nav">{Array.from({ length: n }, (_, i) => {
       const p = prog[i] || {}; const cls = [p.answered && 'answered', p.flagged && 'flagged', p.expired && !p.answered && 'expired', phase === 'exam' && pos === i + 1 && 'cur'].filter(Boolean).join(' ');
-      return <button key={i} className={cls} onClick={() => open(i + 1)}>{p.flagged ? '⚑ ' : ''}{i + 1}</button>;
-    })}</div>
-      <p style={{ fontSize: 13, color: 'var(--mute)', margin: '8px 0 0' }}>أخضر = تمت الإجابة • ⚑ = للمراجعة • رمادي = انتهى وقته • أبيض = بلا إجابة</p></div>);
+      return <button key={i} className={cls} onClick={() => open(i + 1)}>{i + 1}</button>;
+    })}</div><p style={{ fontSize: 13, color: 'var(--mute)', marginBottom: 0 }}>
+      <span className="dot" style={{ background: 'var(--ok)' }} /> مُجاب &nbsp;
+      <span className="dot" style={{ background: 'var(--warn)' }} /> للمراجعة &nbsp;
+      <span className="dot" style={{ background: '#cbd5e1' }} /> انتهى وقته
+    </p></div>);
 
-  if (phase === 'review') {
-    const a = prog.filter(x => x.answered).length, f = prog.filter(x => x.flagged).length;
-    return (<div className="wrap"><h1>المراجعة النهائية</h1><Nav />
-      <div className="card"><p>تمت الإجابة: <b>{a}</b> • بلا إجابة: <b>{n - a}</b> • عليها علامة: <b>{f}</b></p>
-        <p style={{ color: 'var(--mute)' }}>يمكنك الرجوع إلى سؤال لم ينتهِ وقته، أما الأسئلة التي انتهى وقتها فمغلقة.</p>
-        <button className="ok" style={{ padding: 14 }} onClick={() => confirm('تسليم الامتحان نهائياً؟') && finish()}>تسليم الامتحان</button></div></div>);
-  }
+  if (phase === 'review') return (
+    <div className="wrap"><h1>مراجعة قبل التسليم</h1><Nav />
+      <div className="card"><p>أجبتِ عن <b>{prog.filter(p => p.answered).length}</b> من <b>{n}</b> سؤال. اضغطي على رقم أي سؤال لم يتنهِ وقته لتعديله، أو سلّمي الامتحان.</p>
+        <button className="ok" style={{ padding: 14, width: '100%' }} onClick={() => confirm('هل أنتِ متأكدة من تسليم الامتحان؟') && finish()}>تسليم الامتحان النهائي</button>
+      </div></div>);
 
   return (
     <div className="wrap">
-      <div className="card row between">
-        <div><b>{info.title}</b><div style={{ color: 'var(--mute)' }}>السؤال {pos} من {n}</div></div>
-        <div className={`timer ${left <= 10 ? 'low' : ''}`}>⏱ {fmt(left)}</div>
-      </div>
-      {notice && <div className="card" style={{ background: '#fff2d6' }}>{notice}</div>}
-      <Nav />
+      <div className="row between"><b>السؤال {pos} من {n}</b>
+        <span className={`timer ${left <= 10 ? 'low' : ''}`}>{fmt(left)}</span></div>
+      {notice && <p className="err">{notice}</p>}
       <div className="card">
-        <div className="row between"><h2 style={{ lineHeight: 1.7 }}>{q.text}</h2>
-          <button className={q.flagged ? '' : 'alt'} onClick={flag}>⚑ {q.flagged ? 'إزالة العلامة' : 'للمراجعة'}</button></div>
-        {q.image_url && <img src={q.image_url} alt="" style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10 }} />}
-        {q.locked && <p className="err">انتهى وقت هذا السؤال ولا يمكن تغيير إجابته.</p>}
+        <h2 style={{ lineHeight: 1.7 }}>{q.text}</h2>
+        {q.image_url && <img src={q.image_url} alt="" style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10, marginBottom: 12 }} />}
         {q.options.map((o, i) => (
-          <label key={i} className={`choice ${q.chosen === i ? 'sel' : ''} ${q.locked ? 'dis' : ''}`}>
-            <input type="radio" name="opt" checked={q.chosen === i} disabled={q.locked} onChange={() => choose(i)} />{o}</label>))}
+          <div key={i} className={`choice ${q.chosen === i ? 'sel' : ''}`} onClick={() => choose(i)}>
+            {renderOptionContent(o)}
+          </div>
+        ))}
+        <div className="row between" style={{ marginTop: 16 }}>
+          <button type="button" className="alt" onClick={flag}>{q.flagged ? '★ مُعلّم للمراجعة' : '☆ تعليم للمراجعة'}</button>
+          {pos < n
+            ? <button type="button" onClick={() => open(pos + 1)}>التالي ←</button>
+            : <button type="button" className="ok" onClick={() => setPhase('review')}>إنهاء ومراجعة</button>}
+        </div>
       </div>
-      <div className="row between">
-        <button className="alt" disabled={pos <= 1} onClick={() => open(pos - 1)}>→ السابق</button>
-        {pos < n ? <button onClick={() => open(pos + 1)}>التالي ←</button> : <button className="ok" onClick={() => setPhase('review')}>مراجعة وتسليم</button>}
-      </div>
-    </div>);
+      <Nav />
+    </div>
+  );
 }
