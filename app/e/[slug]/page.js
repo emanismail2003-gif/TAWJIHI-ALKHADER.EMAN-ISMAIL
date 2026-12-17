@@ -2,10 +2,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
-import ExamResult, { renderOptionContent } from './ExamResult';
+import { dprops, getDirs } from '@/lib/dir';
 
 const ERR = { exam_unavailable: 'هذا الامتحان غير متاح حالياً.', already_submitted: 'لقد قدّمتِ هذا الامتحان مسبقاً.', name_required: 'اكتبي الاسم الكامل.' };
-const fmt = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const fmt = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 
 export default function StudentExam() {
   const { slug } = useParams();
@@ -15,7 +15,7 @@ export default function StudentExam() {
   const [info, setInfo] = useState(null), [err, setErr] = useState('');
   const [form, setForm] = useState({ name: '', cls: '' });
   const [q, setQ] = useState(null), [pos, setPos] = useState(1), [left, setLeft] = useState(0);
-  const [prog, setProg] = useState([]), [result, setResult] = useState(null), [notice, setNotice] = useState(''), [rev, setRev] = useState(null);
+  const [prog, setProg] = useState([]), [result, setResult] = useState(null), [notice, setNotice] = useState(''), [rev, setRev] = useState(null), [ri, setRi] = useState(0);
   const n = info?.count || 0;
   const rpc = (fn, a) => supabase.rpc(fn, a);
 
@@ -30,7 +30,7 @@ export default function StudentExam() {
     const { data, error } = await rpc('get_question', { p_token: tok.current, p_pos: p });
     if (error) return setErr(error.message);
     if (data.submitted || data.time_up) return finish();
-    deadline.current = performance.now() + data.remaining * 1000;
+    deadline.current = performance.now() + data.remaining * 1000;   // مقياس رتيب: لا يتأثر بتغيير ساعة الجهاز
     busy.current = false; setQ(data); setPos(p); setLeft(data.remaining); setPhase('exam'); refresh();
   }
   async function begin(t) {
@@ -51,6 +51,7 @@ export default function StudentExam() {
     })();
   }, [slug]);
 
+  // المؤقت
   useEffect(() => {
     if (phase !== 'exam' || !q) return;
     const id = setInterval(() => {
@@ -92,54 +93,85 @@ export default function StudentExam() {
         {info.ask_class && <><label>الصف / الشعبة</label><input required value={form.cls} onChange={e => setForm({ ...form, cls: e.target.value })} /></>}
         <p style={{ fontSize: 14 }}>لكل سؤال وقت محدد، وينتقل الامتحان تلقائياً عند انتهائه.</p>
         {err && <p className="err">{err}</p>}<button style={{ width: '100%', padding: 14 }}>بدء الامتحان</button>
-      </form>
-    </div>
-  );
+      </form></div>);
 
-  if (phase === 'result') {
-    return <ExamResult result={result} rev={rev} allowRetake={info?.allow_retake} onRetake={() => { localStorage.removeItem(key); setForm({ name: '', cls: '' }); setPhase('intro'); }} />;
+  if (phase === 'result') return (
+    <div className="wrap" style={{ maxWidth: 520, textAlign: 'center' }}><div className="card">
+      <h2>{result.exam_title}</h2><p>{result.student_name}</p>
+      <div className="big">{result.score} / {result.total}</div><h2>{result.percent}%</h2>
+      <p>✓ صحيحة: {result.correct} &nbsp; ✗ خاطئة: {result.wrong} &nbsp; ○ بلا إجابة: {result.unanswered}</p>
+      <p style={{ color: 'var(--mute)' }}>تم تسليم الامتحان، ولا يمكن تعديل الإجابات.</p>
+      {rev && rev.mode !== 'score_only' && <button style={{ padding: 14 }} onClick={() => { setRi(0); setPhase('feedback'); }}>مراجعة إجاباتي</button>}
+      {info?.allow_retake && <p><button className="alt" onClick={() => { localStorage.removeItem(key); setForm({ name: '', cls: '' }); setPhase('intro'); }}>تقديم محاولة جديدة</button></p>}
+    </div></div>);
+
+  if (phase === 'feedback') {
+    const items = rev.items, it = items[ri], withExp = rev.mode === 'answers_explanations';
+    const st = x => (x.chosen == null ? 'un' : x.chosen === x.correct ? 'ok' : 'bad');
+    return (
+      <div className="wrap">
+        <div className="row between"><h1>مراجعة الإجابات</h1><button className="alt" onClick={() => setPhase('result')}>العودة للنتيجة</button></div>
+        <div className="card">
+          <div className="nav">{items.map((x, i) => <button key={i} className={`rv-${st(x)} ${ri === i ? 'cur' : ''}`} onClick={() => setRi(i)}>{i + 1}</button>)}</div>
+          <p>✓ صحيحة: <b>{result.correct}</b> • ✗ خاطئة: <b>{result.wrong}</b> • ○ بلا إجابة: <b>{result.unanswered}</b></p>
+        </div>
+        <div className="card">
+          <b>السؤال {ri + 1} من {items.length}</b>
+          <h2 style={{ lineHeight: 1.7 }} {...dprops(getDirs(it.dirs).q)}>{it.text}</h2>
+          {it.image_url && <img src={it.image_url} alt="" style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10 }} />}
+          {it.chosen == null && <p className="err"><b>○ لم تجيبي عن هذا السؤال</b> — الإجابة الصحيحة موضّحة باللون الأخضر.</p>}
+          {it.options.map((o, i) => {
+            const right = i === it.correct, mine = i === it.chosen;
+            return (<div key={i} className={`choice ${right ? 'rv-ok' : mine ? 'rv-bad' : ''}`} style={{ cursor: 'default' }}>
+              <span style={{ flex: 1 }} {...dprops(getDirs(it.dirs).o[i])}>{o}</span>
+              {right && <span className="tag" style={{ color: 'var(--ok)' }}>✓ الإجابة الصحيحة{mine ? ' (اختيارك)' : ''}</span>}
+              {mine && !right && <span className="tag" style={{ color: 'var(--bad)' }}>✗ اختيارك</span>}
+            </div>);
+          })}
+          {withExp && it.explanation && <div className="expl"><b>التفسير:</b> <span {...dprops(getDirs(it.dirs).e)}>{it.explanation}</span></div>}
+        </div>
+        <div className="row between">
+          <button className="alt" disabled={ri <= 0} onClick={() => setRi(ri - 1)}>→ السابق</button>
+          <button disabled={ri >= items.length - 1} onClick={() => setRi(ri + 1)}>التالي ←</button>
+        </div>
+      </div>);
   }
 
   const Nav = () => (
     <div className="card noprint"><div className="nav">{Array.from({ length: n }, (_, i) => {
       const p = prog[i] || {}; const cls = [p.answered && 'answered', p.flagged && 'flagged', p.expired && !p.answered && 'expired', phase === 'exam' && pos === i + 1 && 'cur'].filter(Boolean).join(' ');
-      return <button type="button" key={i} className={cls} onClick={() => open(i + 1)}>{i + 1}</button>;
-    })}</div><p style={{ fontSize: 13, color: 'var(--mute)', marginBottom: 0 }}>
-      <span className="dot" style={{ background: 'var(--ok)' }} /> مُجاب &nbsp;
-      <span className="dot" style={{ background: 'var(--warn)' }} /> للمراجعة &nbsp;
-      <span className="dot" style={{ background: '#cbd5e1' }} /> انتهى وقته
-    </p></div>
-  );
+      return <button key={i} className={cls} onClick={() => open(i + 1)}>{p.flagged ? '⚑ ' : ''}{i + 1}</button>;
+    })}</div>
+      <p style={{ fontSize: 13, color: 'var(--mute)', margin: '8px 0 0' }}>أخضر = تمت الإجابة • ⚑ = للمراجعة • رمادي = انتهى وقته • أبيض = بلا إجابة</p></div>);
 
-  if (phase === 'review') return (
-    <div className="wrap"><h1>مراجعة قبل التسليم</h1><Nav />
-      <div className="card"><p>أجبتِ عن <b>{prog.filter(p => p.answered).length}</b> من <b>{n}</b> سؤال. اضغطي على رقم أي سؤال لم يتنهِ وقته لتعديله، أو سلّمي الامتحان.</p>
-        <button type="button" className="ok" style={{ padding: 14, width: '100%' }} onClick={() => confirm('هل أنتِ متأكدة من تسليم الامتحان؟') && finish()}>تسليم الامتحان النهائي</button>
-      </div>
-    </div>
-  );
+  if (phase === 'review') {
+    const a = prog.filter(x => x.answered).length, f = prog.filter(x => x.flagged).length;
+    return (<div className="wrap"><h1>المراجعة النهائية</h1><Nav />
+      <div className="card"><p>تمت الإجابة: <b>{a}</b> • بلا إجابة: <b>{n - a}</b> • عليها علامة: <b>{f}</b></p>
+        <p style={{ color: 'var(--mute)' }}>يمكنك الرجوع إلى سؤال لم ينتهِ وقته، أما الأسئلة التي انتهى وقتها فمغلقة.</p>
+        <button className="ok" style={{ padding: 14 }} onClick={() => confirm('تسليم الامتحان نهائياً؟') && finish()}>تسليم الامتحان</button></div></div>);
+  }
 
   return (
     <div className="wrap">
-      <div className="row between"><b>السؤال {pos} من {n}</b>
-        <span className={`timer ${left <= 10 ? 'low' : ''}`}>{fmt(left)}</span></div>
-      {notice && <p className="err">{notice}</p>}
-      <div className="card">
-        <h2 style={{ lineHeight: 1.7 }}>{q.text}</h2>
-        {q.image_url && <img src={q.image_url} alt="" style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10, marginBottom: 12 }} />}
-        {q.options.map((o, i) => (
-          <div key={i} className={`choice ${q.chosen === i ? 'sel' : ''}`} onClick={() => choose(i)}>
-            {renderOptionContent(o)}
-          </div>
-        ))}
-        <div className="row between" style={{ marginTop: 16 }}>
-          <button type="button" className="alt" onClick={flag}>{q.flagged ? '★ مُعلّم للمراجعة' : '☆ تعليم للمراجعة'}</button>
-          {pos < n
-            ? <button type="button" onClick={() => open(pos + 1)}>التالي ←</button>
-            : <button type="button" className="ok" onClick={() => setPhase('review')}>إنهاء ومراجعة</button>}
-        </div>
+      <div className="card row between">
+        <div><b>{info.title}</b><div style={{ color: 'var(--mute)' }}>السؤال {pos} من {n}</div></div>
+        <div className={`timer ${left <= 10 ? 'low' : ''}`}>⏱ {fmt(left)}</div>
       </div>
+      {notice && <div className="card" style={{ background: '#fff2d6' }}>{notice}</div>}
       <Nav />
-    </div>
-  );
+      <div className="card">
+        <div className="row between"><h2 style={{ lineHeight: 1.7 }} {...dprops(getDirs(q.dirs).q)}>{q.text}</h2>
+          <button className={q.flagged ? '' : 'alt'} onClick={flag}>⚑ {q.flagged ? 'إزالة العلامة' : 'للمراجعة'}</button></div>
+        {q.image_url && <img src={q.image_url} alt="" style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10 }} />}
+        {q.locked && <p className="err">انتهى وقت هذا السؤال ولا يمكن تغيير إجابته.</p>}
+        {q.options.map((o, i) => (
+          <label key={i} className={`choice ${q.chosen === i ? 'sel' : ''} ${q.locked ? 'dis' : ''}`}>
+            <input type="radio" name="opt" checked={q.chosen === i} disabled={q.locked} onChange={() => choose(i)} /><span style={{ flex: 1 }} {...dprops(getDirs(q.dirs).o[i])}>{o}</span></label>))}
+      </div>
+      <div className="row between">
+        <button className="alt" disabled={pos <= 1} onClick={() => open(pos - 1)}>→ السابق</button>
+        {pos < n ? <button onClick={() => open(pos + 1)}>التالي ←</button> : <button className="ok" onClick={() => setPhase('review')}>مراجعة وتسليم</button>}
+      </div>
+    </div>);
 }

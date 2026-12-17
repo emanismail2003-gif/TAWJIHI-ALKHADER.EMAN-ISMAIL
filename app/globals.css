@@ -24,3 +24,5 @@ button:disabled{opacity:.5}button.alt,.btn.alt{background:#eef2fb;color:var(--pr
 .nav button.rv-un{background:#eee;color:#777}
 .tag{margin-inline-start:auto;font-size:14px;font-weight:700}
 .expl{background:#eef3ff;border-radius:10px;padding:12px;margin-top:10px}
+.bidi{unicode-bidi:plaintext;text-align:start}
+[dir=ltr]{unicode-bidi:isolate}[dir=rtl]{unicode-bidi:isolate}
