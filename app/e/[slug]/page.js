@@ -102,6 +102,7 @@ export default function StudentExam() {
       <p>✓ صحيحة: {result.correct} &nbsp; ✗ خاطئة: {result.wrong} &nbsp; ○ بلا إجابة: {result.unanswered}</p>
       <p style={{ color: 'var(--mute)' }}>تم تسليم الامتحان، ولا يمكن تعديل الإجابات.</p>
       {rev && rev.mode !== 'score_only' && <button style={{ padding: 14 }} onClick={() => { setRi(0); setPhase('feedback'); }}>مراجعة إجاباتي</button>}
+      <p style={{ marginTop: 14 }}><a className="btn alt" href="/" style={{ padding: '12px 24px' }}>🏠 العودة إلى قائمة الامتحانات</a></p>
       {info?.allow_retake && <p><button className="alt" onClick={() => { localStorage.removeItem(key); setForm({ name: '', cls: '' }); setPhase('intro'); }}>تقديم محاولة جديدة</button></p>}
     </div></div>);
 
