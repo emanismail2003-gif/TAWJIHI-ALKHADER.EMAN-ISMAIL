@@ -233,22 +233,19 @@ alter table profiles add column if not exists active boolean not null default tr
 alter table profiles add column if not exists must_change_password boolean not null default false;
 
 -- 1) منع أي حساب جديد لا ينشئه الخادم بمفتاح الخدمة (app_metadata لا يستطيع المستخدم تعديله)
-create or replace function block_unapproved_signup() returns trigger language plpgsql as $$
-begin
-  if coalesce(new.raw_app_meta_data->>'approved','') <> 'true' then raise exception 'signup_disabled'; end if;
-  return new;
-end $$;
 drop trigger if exists a_block_unapproved_signup on auth.users;
-create trigger a_block_unapproved_signup before insert on auth.users
-  for each row execute function block_unapproved_signup();
+drop function if exists block_unapproved_signup();
 
--- 2) الدور يُحدَّد من app_metadata فقط (يضعه الخادم)
+-- أي مستخدم جديد يبدأ "غير مفعّل" إلا إذا أنشأه الخادم/السكربت بعلامة approved؛ والخادم يفعّله بعد إنشائه
 create or replace function handle_new_user() returns trigger language plpgsql security definer set search_path=public as $$
+declare ok boolean := coalesce(new.raw_app_meta_data->>'approved','') = 'true';
 begin
-  insert into profiles(id, full_name, role, must_change_password)
+  insert into profiles(id, full_name, role, active, must_change_password)
   values (new.id, coalesce(new.raw_user_meta_data->>'full_name','معلم'),
-          case when new.raw_app_meta_data->>'role' = 'admin' then 'admin' else 'teacher' end,
-          coalesce((new.raw_app_meta_data->>'must_change')::boolean, false));
+          case when ok and new.raw_app_meta_data->>'role' = 'admin' then 'admin' else 'teacher' end,
+          ok,
+          ok and coalesce(new.raw_app_meta_data->>'must_change','') = 'true')
+  on conflict (id) do nothing;
   return new;
 end $$;
 
@@ -296,6 +293,140 @@ end $$;
 
 revoke all on function admin_list_teachers, admin_stats from public, anon;
 grant execute on function admin_list_teachers, admin_stats to authenticated;
+
+-- ترقية: حفظ اتجاه النص (تلقائي/LTR/RTL) لكل حقل في السؤال — آمن لإعادة التشغيل
+alter table questions add column if not exists dirs jsonb not null default '{}'::jsonb;
+
+create or replace function get_question(p_token uuid, p_pos int) returns jsonb
+language plpgsql security definer set search_path=public as $$
+declare a attempts; e exams; q questions; an answers; rem int;
+begin
+  select * into a from attempts where token = p_token;
+  if not found then raise exception 'invalid_token'; end if;
+  if a.status <> 'in_progress' then return jsonb_build_object('submitted', true); end if;
+  select * into e from exams where id = a.exam_id;
+  if e.duration_minutes is not null and now() > a.started_at + make_interval(mins => e.duration_minutes) then
+    return jsonb_build_object('time_up', true, 'result', finish_attempt(p_token));
+  end if;
+  select * into q from questions where exam_id = e.id and position = p_pos;
+  if not found then raise exception 'no_such_question'; end if;
+  insert into answers(attempt_id, question_id) values (a.id, q.id) on conflict do nothing;  -- opened_at مرة واحدة فقط
+  select * into an from answers where attempt_id = a.id and question_id = q.id;
+  rem := greatest(0, ceil(extract(epoch from (an.opened_at + make_interval(secs => e.seconds_per_question) - now())))::int);
+  return jsonb_build_object('id',q.id,'position',q.position,'text',q.text,'image_url',q.image_url,
+    'options',to_jsonb(q.options),'remaining',rem,'locked',rem = 0,
+    'chosen',an.chosen_index,'flagged',an.flagged,'dirs',q.dirs);
+end $$;
+
+create or replace function get_review(p_token uuid) returns jsonb
+language plpgsql security definer set search_path=public as $$
+declare a attempts; e exams;
+begin
+  select * into a from attempts where token = p_token;
+  if not found then raise exception 'invalid_token'; end if;
+  if a.status <> 'submitted' then raise exception 'not_submitted'; end if;
+  select * into e from exams where id = a.exam_id;
+  if e.review_mode = 'score_only' then return jsonb_build_object('mode','score_only'); end if;
+  return jsonb_build_object('mode', e.review_mode, 'items', (
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'position',q.position,'text',q.text,'image_url',q.image_url,'options',to_jsonb(q.options),
+      'chosen',an.chosen_index,'correct',q.correct_index,
+      'explanation', case when e.review_mode = 'answers_explanations' then nullif(trim(q.explanation),'') end,
+      'dirs', q.dirs
+    ) order by q.position), '[]'::jsonb)
+    from questions q left join answers an on an.question_id = q.id and an.attempt_id = a.id
+    where q.exam_id = e.id));
+end $$;
+
+-- ترقية: رفع صور للسؤال ولكل خيار (Supabase Storage) — آمن لإعادة التشغيل
+alter table questions add column if not exists option_images jsonb not null default '[]'::jsonb;
+
+-- حاوية الصور: القراءة عامة (ليراها الطلاب)، والرفع والحذف للمعلم المفعّل داخل مجلده فقط
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('question-images', 'question-images', true, 2097152, array['image/jpeg','image/png','image/webp','image/gif'])
+on conflict (id) do update set public = true, file_size_limit = 2097152,
+  allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif'];
+
+drop policy if exists qimg_insert on storage.objects;
+drop policy if exists qimg_select on storage.objects;
+drop policy if exists qimg_delete on storage.objects;
+create policy qimg_insert on storage.objects for insert to authenticated
+  with check (bucket_id = 'question-images' and (storage.foldername(name))[1] = auth.uid()::text and is_active_teacher());
+create policy qimg_select on storage.objects for select to authenticated
+  using (bucket_id = 'question-images' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy qimg_delete on storage.objects for delete to authenticated
+  using (bucket_id = 'question-images' and (storage.foldername(name))[1] = auth.uid()::text and is_active_teacher());
+
+create or replace function get_question(p_token uuid, p_pos int) returns jsonb
+language plpgsql security definer set search_path=public as $$
+declare a attempts; e exams; q questions; an answers; rem int;
+begin
+  select * into a from attempts where token = p_token;
+  if not found then raise exception 'invalid_token'; end if;
+  if a.status <> 'in_progress' then return jsonb_build_object('submitted', true); end if;
+  select * into e from exams where id = a.exam_id;
+  if e.duration_minutes is not null and now() > a.started_at + make_interval(mins => e.duration_minutes) then
+    return jsonb_build_object('time_up', true, 'result', finish_attempt(p_token));
+  end if;
+  select * into q from questions where exam_id = e.id and position = p_pos;
+  if not found then raise exception 'no_such_question'; end if;
+  insert into answers(attempt_id, question_id) values (a.id, q.id) on conflict do nothing;  -- opened_at مرة واحدة فقط
+  select * into an from answers where attempt_id = a.id and question_id = q.id;
+  rem := greatest(0, ceil(extract(epoch from (an.opened_at + make_interval(secs => e.seconds_per_question) - now())))::int);
+  return jsonb_build_object('id',q.id,'position',q.position,'text',q.text,'image_url',q.image_url,
+    'options',to_jsonb(q.options),'remaining',rem,'locked',rem = 0,
+    'chosen',an.chosen_index,'flagged',an.flagged,'dirs',q.dirs,'option_images',q.option_images);
+end $$;
+
+create or replace function get_review(p_token uuid) returns jsonb
+language plpgsql security definer set search_path=public as $$
+declare a attempts; e exams;
+begin
+  select * into a from attempts where token = p_token;
+  if not found then raise exception 'invalid_token'; end if;
+  if a.status <> 'submitted' then raise exception 'not_submitted'; end if;
+  select * into e from exams where id = a.exam_id;
+  if e.review_mode = 'score_only' then return jsonb_build_object('mode','score_only'); end if;
+  return jsonb_build_object('mode', e.review_mode, 'items', (
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'position',q.position,'text',q.text,'image_url',q.image_url,'options',to_jsonb(q.options),
+      'chosen',an.chosen_index,'correct',q.correct_index,
+      'explanation', case when e.review_mode = 'answers_explanations' then nullif(trim(q.explanation),'') end,
+      'dirs', q.dirs,
+      'option_images', q.option_images
+    ) order by q.position), '[]'::jsonb)
+    from questions q left join answers an on an.question_id = q.id and an.attempt_id = a.id
+    where q.exam_id = e.id));
+end $$;
+
+-- ===== الفروع + دخول المعلمات بالبريد + كتالوج الطالبات =====
+alter table exams add column if not exists branch text check (branch in ('science','arts','commerce'));
+
+-- المعلمة أو المديرة المفعّلة تدير امتحاناتها (لم يعد تغيير كلمة المرور شرطاً)
+create or replace function is_active_teacher() returns boolean language sql security definer stable set search_path=public as $$
+  select exists(select 1 from profiles where id = auth.uid() and role in ('teacher','admin') and active);
+$$;
+update profiles set must_change_password = false where must_change_password;
+
+-- كتالوج الطالبات: الامتحانات المنشورة المصنّفة بفرع فقط (لا إجابات ولا بيانات حساسة)
+create or replace function public_catalog() returns jsonb language sql security definer stable set search_path=public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('slug',e.slug,'title',e.title,
+           'subject',coalesce(nullif(trim(e.subject),''),'مواد أخرى'),'grade',e.grade,'branch',e.branch,
+           'count',(select count(*) from questions q where q.exam_id = e.id)) order by e.created_at desc), '[]'::jsonb)
+  from exams e join profiles p on p.id = e.teacher_id
+  where e.status = 'published' and p.active and e.branch is not null
+    and exists (select 1 from questions q where q.exam_id = e.id);
+$$;
+revoke all on function public_catalog from public;
+grant execute on function public_catalog to anon, authenticated;
+
+-- للخادم فقط (مفتاح الخدمة): البحث عن ملف شخص بالبريد لتسجيل الدخول بالبريد
+create or replace function profile_by_email(p_email text) returns jsonb language sql security definer stable set search_path=public as $$
+  select jsonb_build_object('id',p.id,'role',p.role,'active',p.active)
+  from profiles p join auth.users u on u.id = p.id where lower(u.email) = lower(trim(p_email)) limit 1;
+$$;
+revoke all on function profile_by_email from public, anon, authenticated;
+grant execute on function profile_by_email to service_role;
 
 -- ===== إنشاء حساب مديرة المنصة =====
 -- عدّلي القيم الثلاث التالية فقط، ثم شغّلي الملف كاملاً

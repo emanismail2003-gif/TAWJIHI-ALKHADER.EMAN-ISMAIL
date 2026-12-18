@@ -115,7 +115,7 @@ export default function StudentExam() {
           <div className="nav">{items.map((x, i) => <button key={i} className={`rv-${st(x)} ${ri === i ? 'cur' : ''}`} onClick={() => setRi(i)}>{i + 1}</button>)}</div>
           <p>✓ صحيحة: <b>{result.correct}</b> • ✗ خاطئة: <b>{result.wrong}</b> • ○ بلا إجابة: <b>{result.unanswered}</b></p>
         </div>
-        <div className="card">
+        <div className="card qcard">
           <b>السؤال {ri + 1} من {items.length}</b>
           <h2 style={{ lineHeight: 1.7 }} {...dprops(getDirs(it.dirs).q)}>{it.text}</h2>
           {it.image_url && <img src={it.image_url} alt="" style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10 }} />}
@@ -160,7 +160,7 @@ export default function StudentExam() {
       </div>
       {notice && <div className="card" style={{ background: '#fff2d6' }}>{notice}</div>}
       <Nav />
-      <div className="card">
+      <div className="card qcard">
         <div className="row between"><h2 style={{ lineHeight: 1.7 }} {...dprops(getDirs(q.dirs).q)}>{q.text}</h2>
           <button className={q.flagged ? '' : 'alt'} onClick={flag}>⚑ {q.flagged ? 'إزالة العلامة' : 'للمراجعة'}</button></div>
         {q.image_url && <img src={q.image_url} alt="" style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10 }} />}
