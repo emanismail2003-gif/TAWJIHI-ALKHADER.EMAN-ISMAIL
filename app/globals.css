@@ -26,3 +26,7 @@ button:disabled{opacity:.5}button.alt,.btn.alt{background:#eef2fb;color:var(--pr
 .expl{background:#eef3ff;border-radius:10px;padding:12px;margin-top:10px}
 .bidi{unicode-bidi:plaintext;text-align:start}
 [dir=ltr]{unicode-bidi:isolate}[dir=rtl]{unicode-bidi:isolate}
+.pick{display:block;width:100%;text-align:right;background:#fff;color:var(--ink);border:2px solid var(--line);border-radius:14px;padding:18px;margin-bottom:12px;font-size:19px;text-decoration:none;cursor:pointer}
+.pick:hover{border-color:var(--pri);background:#f3f7ff}.pick small{display:block;color:var(--mute);font-size:14px;margin-top:4px}
+.pick.off{opacity:.55;cursor:default}.pick.off:hover{border-color:var(--line);background:#fff}
+.crumbs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px;color:var(--mute)}

@@ -6,11 +6,12 @@ import { supabase } from '@/lib/supabase';
 import { guard } from '@/lib/guard';
 
 const ST = { draft: 'مسودة', published: 'منشور', closed: 'مغلق' };
+const BR = { science: 'العلمي', arts: 'الأدبي', commerce: 'التجاري' };
 
 export default function Dashboard() {
   const r = useRouter();
   const [exams, setExams] = useState(null);
-  const [nf, setNf] = useState({ title: '', subject: '', grade: '' });
+  const [nf, setNf] = useState({ title: '', subject: '', grade: '', branch: '' });
   const [msg, setMsg] = useState('');
 
   async function load() {
@@ -23,7 +24,7 @@ export default function Dashboard() {
   async function create(e) {
     e.preventDefault();
     const { data: { user } } = await supabase.auth.getUser();
-    const { data, error } = await supabase.from('exams').insert({ ...nf, teacher_id: user.id }).select().single();
+    const { data, error } = await supabase.from('exams').insert({ ...nf, branch: nf.branch || null, teacher_id: user.id }).select().single();
     if (error) return setMsg(error.message);
     r.push(`/dashboard/exam/${data.id}`);
   }
@@ -47,13 +48,14 @@ export default function Dashboard() {
   return (
     <div className="wrap">
       <div className="row between"><h1>لوحة المعلم</h1>
-        <button className="alt" onClick={async () => { await supabase.auth.signOut(); r.replace('/'); }}>خروج</button></div>
+        <button className="alt" onClick={async () => { await supabase.auth.signOut(); r.replace('/login'); }}>خروج</button></div>
       <form className="card" onSubmit={create}>
         <h2>امتحان جديد</h2>
         <div className="row">
           <div className="grow"><label>اسم الامتحان</label><input required value={nf.title} onChange={e => setNf({ ...nf, title: e.target.value })} /></div>
           <div className="grow"><label>المادة</label><input value={nf.subject} onChange={e => setNf({ ...nf, subject: e.target.value })} /></div>
           <div className="grow"><label>الصف</label><input value={nf.grade} onChange={e => setNf({ ...nf, grade: e.target.value })} /></div>
+          <div className="grow"><label>الفرع</label><select value={nf.branch} onChange={e => setNf({ ...nf, branch: e.target.value })}><option value="">— اختاري —</option><option value="science">العلمي</option><option value="arts">الأدبي</option><option value="commerce">التجاري</option></select></div>
         </div>
         {msg && <p className="err">{msg}</p>}<button>إنشاء وإضافة الأسئلة</button>
       </form>
@@ -63,7 +65,7 @@ export default function Dashboard() {
         <div className="card" key={x.id}>
           <div className="row between">
             <div><b>{x.title}</b> <span className={`badge ${x.status}`}>{ST[x.status]}</span>
-              <div style={{ color: 'var(--mute)', fontSize: 14 }}>{x.subject} {x.grade && `• ${x.grade}`} • {x.questions[0].count} سؤال</div></div>
+              <div style={{ color: 'var(--mute)', fontSize: 14 }}>{x.subject} {x.grade && `• ${x.grade}`} • {BR[x.branch] ? `الفرع ${BR[x.branch]}` : ''} • {x.questions[0].count} سؤال{!x.branch && <span className="err"> (حدّدي الفرع ليظهر للطالبات)</span>}</div></div>
             <div className="row">
               <Link className="btn alt" href={`/dashboard/exam/${x.id}`}>تعديل / معاينة</Link>
               <Link className="btn alt" href={`/dashboard/exam/${x.id}/results`}>النتائج</Link>

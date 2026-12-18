@@ -88,7 +88,7 @@ export default function StudentExam() {
   if (phase === 'intro') return (
     <div className="wrap" style={{ maxWidth: 480 }}>
       <form className="card" onSubmit={start}>
-        <h1>{info.title}</h1><p style={{ color: 'var(--mute)' }}>{info.subject} {info.grade} • {n} سؤال</p>
+        <a href="/" style={{ fontSize: 14 }}>← كل الامتحانات</a><h1>{info.title}</h1><p style={{ color: 'var(--mute)' }}>{info.subject} {info.grade} • {n} سؤال</p>
         <label>الاسم الكامل</label><input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
         {info.ask_class && <><label>الصف / الشعبة</label><input required value={form.cls} onChange={e => setForm({ ...form, cls: e.target.value })} /></>}
         <p style={{ fontSize: 14 }}>لكل سؤال وقت محدد، وينتقل الامتحان تلقائياً عند انتهائه.</p>
@@ -123,7 +123,7 @@ export default function StudentExam() {
           {it.options.map((o, i) => {
             const right = i === it.correct, mine = i === it.chosen;
             return (<div key={i} className={`choice ${right ? 'rv-ok' : mine ? 'rv-bad' : ''}`} style={{ cursor: 'default' }}>
-              <span style={{ flex: 1 }} {...dprops(getDirs(it.dirs).o[i])}>{o}</span>
+              <div style={{ flex: 1 }}>{(it.option_images || [])[i] && <img src={it.option_images[i]} alt="" style={{ display: 'block', maxWidth: '100%', maxHeight: 180, borderRadius: 8, marginBottom: o ? 6 : 0 }} />}{o && <span {...dprops(getDirs(it.dirs).o[i])}>{o}</span>}</div>
               {right && <span className="tag" style={{ color: 'var(--ok)' }}>✓ الإجابة الصحيحة{mine ? ' (اختيارك)' : ''}</span>}
               {mine && !right && <span className="tag" style={{ color: 'var(--bad)' }}>✗ اختيارك</span>}
             </div>);
@@ -167,7 +167,7 @@ export default function StudentExam() {
         {q.locked && <p className="err">انتهى وقت هذا السؤال ولا يمكن تغيير إجابته.</p>}
         {q.options.map((o, i) => (
           <label key={i} className={`choice ${q.chosen === i ? 'sel' : ''} ${q.locked ? 'dis' : ''}`}>
-            <input type="radio" name="opt" checked={q.chosen === i} disabled={q.locked} onChange={() => choose(i)} /><span style={{ flex: 1 }} {...dprops(getDirs(q.dirs).o[i])}>{o}</span></label>))}
+            <input type="radio" name="opt" checked={q.chosen === i} disabled={q.locked} onChange={() => choose(i)} /><div style={{ flex: 1 }}>{(q.option_images || [])[i] && <img src={q.option_images[i]} alt="" style={{ display: 'block', maxWidth: '100%', maxHeight: 180, borderRadius: 8, marginBottom: o ? 6 : 0 }} />}{o && <span {...dprops(getDirs(q.dirs).o[i])}>{o}</span>}</div></label>))}
       </div>
       <div className="row between">
         <button className="alt" disabled={pos <= 1} onClick={() => open(pos - 1)}>→ السابق</button>

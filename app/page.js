@@ -1,41 +1,54 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
-import { destination } from '@/lib/guard';
 
-export default function Login() {
-  const r = useRouter();
-  const [f, setF] = useState({ email: '', password: '' });
-  const [msg, setMsg] = useState('');
-  async function go() {
-    const d = await destination();
-    if (d === null) return setMsg('هذا الحساب غير مفعّل. تواصلي مع مديرة المنصة.');
-    if (d !== '/') r.replace(d);
-  }
-  useEffect(() => { if (location.search.includes('disabled')) setMsg('هذا الحساب غير مفعّل. تواصلي مع مديرة المنصة.'); else go(); }, []);
-  async function submit(e) {
-    e.preventDefault(); setMsg('');
-    const { error } = await supabase.auth.signInWithPassword(f);
-    if (error) {
-      const m = (error.message || '').toLowerCase();
-      if (m.includes('banned')) return setMsg('هذا الحساب غير مفعّل.');
-      if (m.includes('invalid login credentials')) return setMsg('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
-      return setMsg(`تعذّر الدخول. تفاصيل الخطأ: ${error.message} (الرمز ${error.status ?? '—'}).`);  // خطأ إعدادات/اتصال
-    }
-    go();
-  }
+const BRANCHES = [
+  { key: 'science', name: 'الفرع العلمي', icon: '🔬' },
+  { key: 'arts', name: 'الفرع الأدبي', icon: '📖' },
+  { key: 'commerce', name: 'الفرع التجاري', icon: '💼' },
+];
+
+export default function Home() {
+  const [items, setItems] = useState(null), [branch, setBranch] = useState(null), [subject, setSubject] = useState(null), [err, setErr] = useState('');
+  useEffect(() => { supabase.rpc('public_catalog').then(({ data, error }) => { if (error) setErr(error.message); setItems(data || []); }); }, []);
+  const b = BRANCHES.find(x => x.key === branch);
+  const inBranch = (items || []).filter(x => x.branch === branch);
+  const subjects = [...new Set(inBranch.map(x => x.subject))];
+  const exams = inBranch.filter(x => x.subject === subject);
+
   return (
-    <div className="wrap" style={{ maxWidth: 420 }}>
+    <div className="wrap" style={{ maxWidth: 640 }}>
       <h1>منصة الامتحانات</h1>
-      <form className="card" onSubmit={submit}>
-        <h2>دخول المعلمين المعتمدين</h2>
-        <label>البريد الإلكتروني</label><input type="email" required value={f.email} onChange={e => setF({ ...f, email: e.target.value })} />
-        <label>كلمة المرور</label><input type="password" required value={f.password} onChange={e => setF({ ...f, password: e.target.value })} />
-        {msg && <p className="err">{msg}</p>}
-        <button style={{ width: '100%' }}>دخول</button>
-        <p style={{ fontSize: 13, color: 'var(--mute)' }}>الحسابات تُنشأ من قبل مديرة المنصة فقط.</p>
-      </form>
+      {err && <p className="err">تعذّر تحميل الامتحانات: {err}</p>}
+      {items === null && <p>جارٍ التحميل…</p>}
+
+      {items && (<div className="crumbs">
+        <button className="alt" style={{ padding: '4px 12px' }} onClick={() => { setBranch(null); setSubject(null); }}>الفروع</button>
+        {b && <><span>←</span><button className="alt" style={{ padding: '4px 12px' }} onClick={() => setSubject(null)}>{b.name}</button></>}
+        {subject && <><span>←</span><b style={{ color: 'var(--ink)' }}>{subject}</b></>}
+      </div>)}
+
+      {items && !branch && (<>
+        <h2>اختاري فرعكِ</h2>
+        {BRANCHES.map(x => { const c = items.filter(i => i.branch === x.key).length;
+          return <button key={x.key} className={`pick ${c ? '' : 'off'}`} onClick={() => c && setBranch(x.key)}>{x.icon} {x.name}
+            <small>{c ? `${c} امتحان متاح` : 'لا توجد امتحانات منشورة حالياً'}</small></button>; })}
+      </>)}
+
+      {items && branch && !subject && (<>
+        <h2>اختاري المادة</h2>
+        {subjects.map(sj => <button key={sj} className="pick" onClick={() => setSubject(sj)}>{sj}
+          <small>{inBranch.filter(x => x.subject === sj).length} امتحان</small></button>)}
+      </>)}
+
+      {items && branch && subject && (<>
+        <h2>اختاري الامتحان</h2>
+        {exams.map(x => <Link key={x.slug} className="pick" href={`/e/${x.slug}`}>{x.title}
+          <small>{x.grade ? `${x.grade} • ` : ''}{x.count} سؤال — بعد الاختيار اكتبي اسمكِ وابدئي</small></Link>)}
+      </>)}
+
+      <p style={{ marginTop: 30, fontSize: 14 }}><Link href="/login" style={{ color: 'var(--mute)' }}>دخول المعلمات والمديرة</Link></p>
     </div>
   );
 }
